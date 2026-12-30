@@ -39,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -307,7 +306,6 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 statusMsg = "Connect a nearby host first."
                 return@launch
             }
-            // Capture on Main thread (safe for Android View drawing)
             val bmp = try {
                 captureViewBitmap(view)
             } catch (e: Exception) {
@@ -448,7 +446,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    VplBadgeLogo(modifier = Modifier.size(38.dp))
+                    AeroLinkLogo(modifier = Modifier.size(44.dp))
                     Column {
                         Text("AEROLINK", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp, color = Cyan)
                         Text("M.M01 // AERODROP", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = TextMuted, letterSpacing = 1.sp)
@@ -624,31 +622,94 @@ fun AeroLinkApp(activity: ComponentActivity) {
     }
 }
 
+/**
+ * Pure vector code recreation of the AEROLINK M01 winged-A emblem
+ * (high-contrast cyan, electric blue & crisp white for dark HUD background).
+ */
 @Composable
-fun VplBadgeLogo(modifier: Modifier = Modifier) {
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val r = size.minDimension / 2f
-            val c = Offset(r, r)
-            drawCircle(Color(0xFF0B192C), r * 0.94f, c)
-            drawCircle(Cyan, r * 0.94f, c, style = Stroke(r * 0.09f))
-            drawCircle(Color(0xFF9EB4C9), r * 0.85f, c, style = Stroke(r * 0.03f))
-            drawCircle(Color(0xFF4A6B8A), r * 0.72f, c, style = Stroke(r * 0.025f))
-            val pts = listOf(
-                Offset(c.x, c.y - r * 0.78f),
-                Offset(c.x, c.y + r * 0.78f),
-                Offset(c.x - r * 0.78f, c.y),
-                Offset(c.x + r * 0.78f, c.y)
-            )
-            pts.forEach { drawCircle(Color(0xFFDCE8F4), r * 0.055f, it) }
+fun AeroLinkLogo(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val brightCyan = Color(0xFF00D8FF)
+        val electricBlue = Color(0xFF1E5CFF)
+        val wingWhite = Color(0xFFEAF6FF)
+
+        // Central "A" apex left & right legs
+        val aLeft = Path().apply {
+            moveTo(w * 0.50f, h * 0.10f)
+            lineTo(w * 0.42f, h * 0.28f)
+            lineTo(w * 0.24f, h * 0.88f)
+            lineTo(w * 0.33f, h * 0.82f)
+            lineTo(w * 0.48f, h * 0.36f)
+            lineTo(w * 0.50f, h * 0.26f)
+            close()
         }
-        Text(
-            text = "VPL",
-            color = Color(0xFFE6F0FA),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Serif
-        )
+        val aRight = Path().apply {
+            moveTo(w * 0.50f, h * 0.10f)
+            lineTo(w * 0.58f, h * 0.28f)
+            lineTo(w * 0.76f, h * 0.88f)
+            lineTo(w * 0.65f, h * 0.80f)
+            lineTo(w * 0.52f, h * 0.36f)
+            lineTo(w * 0.50f, h * 0.26f)
+            close()
+        }
+        drawPath(aLeft, color = wingWhite)
+        drawPath(aRight, color = electricBlue)
+
+        // Left wing upper blade (cyan swooping down into center)
+        val lWingTop = Path().apply {
+            moveTo(w * 0.04f, h * 0.18f)
+            lineTo(w * 0.45f, h * 0.46f)
+            lineTo(w * 0.56f, h * 0.62f)
+            lineTo(w * 0.49f, h * 0.64f)
+            lineTo(w * 0.38f, h * 0.49f)
+            lineTo(w * 0.10f, h * 0.28f)
+            close()
+        }
+        // Left wing lower feathers (blue)
+        val lWingMid = Path().apply {
+            moveTo(w * 0.13f, h * 0.36f)
+            lineTo(w * 0.33f, h * 0.49f)
+            lineTo(w * 0.29f, h * 0.55f)
+            lineTo(w * 0.17f, h * 0.46f)
+            close()
+        }
+        val lWingLow = Path().apply {
+            moveTo(w * 0.19f, h * 0.50f)
+            lineTo(w * 0.30f, h * 0.57f)
+            lineTo(w * 0.27f, h * 0.63f)
+            lineTo(w * 0.22f, h * 0.58f)
+            close()
+        }
+        drawPath(lWingTop, color = brightCyan)
+        drawPath(lWingMid, color = electricBlue)
+        drawPath(lWingLow, color = electricBlue)
+
+        // Right wing upper blade (cyan swooping down across left leg)
+        val rWingTop = Path().apply {
+            moveTo(w * 0.96f, h * 0.18f)
+            lineTo(w * 0.55f, h * 0.46f)
+            lineTo(w * 0.44f, h * 0.60f)
+            lineTo(w * 0.52f, h * 0.62f)
+            lineTo(w * 0.62f, h * 0.49f)
+            lineTo(w * 0.90f, h * 0.28f)
+            close()
+        }
+        // Right wing lower weave (bright cyan + electric blue)
+        val rWingMid = Path().apply {
+            moveTo(w * 0.87f, h * 0.36f)
+            lineTo(w * 0.64f, h * 0.52f)
+            lineTo(w * 0.58f, h * 0.67f)
+            lineTo(w * 0.44f, h * 0.72f)
+            lineTo(w * 0.48f, h * 0.79f)
+            lineTo(w * 0.64f, h * 0.72f)
+            lineTo(w * 0.71f, h * 0.56f)
+            lineTo(w * 0.83f, h * 0.46f)
+            close()
+        }
+        drawPath(rWingTop, color = brightCyan)
+        drawPath(rWingMid, color = electricBlue)
     }
 }
 
@@ -1267,23 +1328,25 @@ private fun captureViewBitmap(view: View): Bitmap {
     return bmp
 }
 
-private fun exportToDownloads(context: Context, file: File): String = try {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AeroLink")
+private fun exportToDownloads(context: Context, file: File): String {
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AeroLink")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return "Export failed"
+            context.contentResolver.openOutputStream(uri)?.use { out -> FileInputStream(file).copyTo(out) }
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AeroLink")
+            if (!dir.exists()) dir.mkdirs()
+            FileInputStream(file).use { inp -> FileOutputStream(File(dir, file.name)).use { inp.copyTo(it) } }
         }
-        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: return "Export failed"
-        context.contentResolver.openOutputStream(uri)?.use { out -> FileInputStream(file).copyTo(out) }
-    } else {
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AeroLink")
-        if (!dir.exists()) dir.mkdirs()
-        FileInputStream(file).use { inp -> FileOutputStream(File(dir, file.name)).use { inp.copyTo(it) } }
+        "Saved ${file.name} to Downloads/AeroLink"
+    } catch (e: Exception) {
+        "Export error: ${e.message}"
     }
-    "Saved ${file.name} to Downloads/AeroLink"
-} catch (e: Exception) {
-    "Export error: ${e.message}"
 }
 
 private fun openVaultFile(context: Context, file: File) {
