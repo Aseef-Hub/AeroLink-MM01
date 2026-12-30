@@ -5,9 +5,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_launcher_aerolink"
+        android:roundIcon="@drawable/ic_launcher_aerolink"
         android:label="AEROLINK M.M01"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
