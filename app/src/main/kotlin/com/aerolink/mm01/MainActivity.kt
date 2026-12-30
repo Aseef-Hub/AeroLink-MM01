@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -29,6 +30,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -58,6 +61,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -69,6 +77,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.Executors
+import kotlin.math.hypot
 import kotlin.math.sqrt
 
 // Futuristic Palette
@@ -231,6 +241,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
     var isScanning by remember { mutableStateOf(false) }
     var discoveredIp by remember { mutableStateOf(prof.hostIp) }
     var statusMsg by remember { mutableStateOf("Standby — tap Connect Nearby Host") }
+    var handStatus by remember { mutableStateOf("Hand: Idle") }
     var vaultFiles by remember { mutableStateOf<List<VaultFile>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var filterTag by remember { mutableStateOf("All") }
@@ -263,7 +274,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
         if (granted) {
             isActive = true
             vibrate()
-            statusMsg = "Camera & gesture core ACTIVE"
+            statusMsg = "Camera & hand tracker ACTIVE (1st hand locked)"
         } else {
             isActive = false
             statusMsg = "Camera permission denied — enable it in App Settings"
@@ -273,6 +284,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
     fun toggleCoreWithCamera() {
         if (isActive) {
             isActive = false
+            handStatus = "Hand: Idle"
             statusMsg = "Camera & gesture core paused"
             return
         }
@@ -283,7 +295,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
         if (hasCam) {
             isActive = true
             vibrate()
-            statusMsg = "Camera & gesture core ACTIVE"
+            statusMsg = "Camera & hand tracker ACTIVE (1st hand locked)"
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -305,28 +317,45 @@ fun AeroLinkApp(activity: ComponentActivity) {
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    // Background raw TCP receiver (matches desktop aerodrop_engine.py byte-for-byte)
+    // Background raw TCP receiver bound explicitly to 0.0.0.0:port
     DisposableEffect(prof.bgReceive, prof.port) {
         var running = true
         var server: ServerSocket? = null
         val job = if (prof.bgReceive) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    server = ServerSocket(prof.port).apply { reuseAddress = true }
+                    server = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(prof.port))
+                    }
                     while (running) {
                         val client = try { server?.accept() } catch (_: Exception) { break } ?: break
                         launch(Dispatchers.IO) {
-                            receiveTcpFile(client, vaultDir, prof.overwritePrompt) { savedName ->
-                                withContext(Dispatchers.Main) {
-                                    pendingSet.add(savedName)
-                                    reloadVault()
-                                    vibrate()
-                                    statusMsg = "Incoming ready: $savedName — Throw/Open to confirm"
+                            receiveTcpFile(
+                                client = client,
+                                vaultDir = vaultDir,
+                                overwrite = prof.overwritePrompt,
+                                onSaved = { savedName ->
+                                    withContext(Dispatchers.Main) {
+                                        pendingSet.add(savedName)
+                                        reloadVault()
+                                        vibrate()
+                                        statusMsg = "Incoming ready: $savedName — Throw to confirm & open"
+                                    }
+                                },
+                                onError = { msg ->
+                                    withContext(Dispatchers.Main) {
+                                        statusMsg = "RX issue: $msg"
+                                    }
                                 }
-                            }
+                            )
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        statusMsg = "Receiver error on :${prof.port}: ${e.message}"
+                    }
+                }
             }
         } else null
         onDispose {
@@ -396,7 +425,42 @@ fun AeroLinkApp(activity: ComponentActivity) {
         statusMsg = "Confirmed & opened ${target.name}"
     }
 
-    // Accelerometer listener (active ONLY when Gesture Core orb is toggled on)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val target = discoveredIp.ifBlank { prof.hostIp }
+            if (target.isBlank()) {
+                statusMsg = "No host connected. Tap Connect Nearby Host first."
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                statusMsg = "Streaming file over TCP :${prof.port}..."
+                val res = withContext(Dispatchers.IO) {
+                    val (name, size) = queryFileMeta(context, uri)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val ok = sendTcpFile(target, prof.port, name, size, input, prof.chunkKb * 1024)
+                        if (ok) "Streamed: $name" else "Failed sending to $target:${prof.port}"
+                    } ?: "Could not read selected file."
+                }
+                if (res.startsWith("Streamed")) {
+                    vibrate()
+                    updateProfile { it.copy(transfers = it.transfers + 1) }
+                }
+                statusMsg = res
+            }
+        }
+    }
+
+    fun handleGrabGesture() {
+        if (prof.mode == "screenshot") {
+            triggerScreenCaptureAndSend()
+        } else {
+            vibrate()
+            statusMsg = "Grab detected — choose file to send"
+            filePicker.launch(arrayOf("*/*"))
+        }
+    }
+
+    // Accelerometer listener (works simultaneously with MediaPipe hand tracker when active)
     DisposableEffect(isActive, prof.mode, discoveredIp) {
         if (!isActive) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -423,31 +487,6 @@ fun AeroLinkApp(activity: ComponentActivity) {
         onDispose { sm.unregisterListener(listener) }
     }
 
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            val target = discoveredIp.ifBlank { prof.hostIp }
-            if (target.isBlank()) {
-                statusMsg = "No host connected. Tap Connect Nearby Host first."
-                return@rememberLauncherForActivityResult
-            }
-            scope.launch {
-                statusMsg = "Streaming file over TCP :${prof.port}..."
-                val res = withContext(Dispatchers.IO) {
-                    val (name, size) = queryFileMeta(context, uri)
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val ok = sendTcpFile(target, prof.port, name, size, input, prof.chunkKb * 1024)
-                        if (ok) "Streamed: $name" else "Failed sending to $target:${prof.port}"
-                    } ?: "Could not read selected file."
-                }
-                if (res.startsWith("Streamed")) {
-                    vibrate()
-                    updateProfile { it.copy(transfers = it.transfers + 1) }
-                }
-                statusMsg = res
-            }
-        }
-    }
-
     fun scanAndConnect() {
         if (isScanning) return
         isScanning = true
@@ -465,7 +504,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 discoveredIp = found
                 connected = true
                 vibrate()
-                statusMsg = "Linked to host on port ${prof.port} (raw TCP)"
+                statusMsg = "Linked to $found:${prof.port} (raw TCP)"
             } else {
                 connected = false
                 statusMsg = "No host found on port ${prof.port}. Set fallback IP in Settings if needed."
@@ -524,13 +563,26 @@ fun AeroLinkApp(activity: ComponentActivity) {
                         isActive = isActive,
                         isScanning = isScanning,
                         statusMsg = statusMsg,
+                        handStatus = handStatus,
                         onToggleCore = { toggleCoreWithCamera() },
-                        onScanConnect = { if (connected) { connected = false; statusMsg = "Disconnected" } else scanAndConnect() },
+                        onScanConnect = {
+                            if (connected) {
+                                connected = false
+                                isActive = false
+                                handStatus = "Hand: Idle"
+                                statusMsg = "Disconnected"
+                            } else {
+                                scanAndConnect()
+                            }
+                        },
                         onModeChange = { m -> updateProfile { it.copy(mode = m) } },
                         onPrimaryAction = {
                             if (prof.mode == "screenshot") triggerScreenCaptureAndSend()
                             else filePicker.launch(arrayOf("*/*"))
-                        }
+                        },
+                        onHandStatus = { handStatus = it },
+                        onGrab = { handleGrabGesture() },
+                        onThrow = { confirmAndOpenLatest() }
                     )
                     "vault" -> VaultPage(
                         files = vaultFiles,
@@ -555,12 +607,6 @@ fun AeroLinkApp(activity: ComponentActivity) {
                             pendingSet.remove(vf.name)
                             reloadVault()
                         }
-                    )
-                    "gestures" -> GesturesPage(
-                        mode = prof.mode,
-                        isActive = isActive,
-                        onToggleActive = { toggleCoreWithCamera() },
-                        onConfirmLatest = { confirmAndOpenLatest() }
                     )
                     "settings" -> SettingsPage(
                         prof = prof,
@@ -602,6 +648,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 }
             }
 
+            // 4-Tab Dock (Gestures section removed & merged into AeroDrop)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -615,7 +662,6 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 listOf(
                     "home" to "AeroDrop",
                     "vault" to "Vault",
-                    "gestures" to "Gestures",
                     "settings" to "Settings",
                     "profile" to "Profile"
                 ).forEach { (id, label) ->
@@ -636,7 +682,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
                     ) {
                         Text(
                             text = label,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (sel) Cyan else TextMuted
                         )
@@ -659,10 +705,6 @@ fun AeroLinkApp(activity: ComponentActivity) {
     }
 }
 
-/**
- * Pure vector code recreation of the AEROLINK M01 winged-A emblem
- * (high-contrast cyan, electric blue & crisp white for dark HUD background).
- */
 @Composable
 fun AeroLinkLogo(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -745,32 +787,158 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Single-hand MediaPipe HandLandmarker + CameraX preview.
+ * Tracks ONLY the first detected hand (setNumHands(1)), ignoring any 2nd/3rd hand.
+ * Detects 2 gestures only: Grab (open -> fist) and Throw (fist -> open palm).
+ */
 @Composable
-private fun LiveCameraPreview(modifier: Modifier = Modifier) {
+private fun LiveHandGestureCamera(
+    onStatus: (String) -> Unit,
+    onGrab: () -> Unit,
+    onThrow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExec = remember { ContextCompat.getMainExecutor(context) }
+    val analysisExec = remember { Executors.newSingleThreadExecutor() }
+
+    val latestStatus by rememberUpdatedState(onStatus)
+    val latestGrab by rememberUpdatedState(onGrab)
+    val latestThrow by rememberUpdatedState(onThrow)
+
+    val landmarker = remember {
+        try {
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetPath("hand_landmarker.task")
+                .build()
+            val options = HandLandmarker.HandLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setNumHands(1) // Lock strictly to 1st hand; disable 2nd/3rd hands
+                .setMinHandDetectionConfidence(0.55f)
+                .setMinHandPresenceConfidence(0.55f)
+                .setMinTrackingConfidence(0.5f)
+                .build()
+            HandLandmarker.createFromOptions(context, options)
+        } catch (e: Exception) {
+            latestStatus("Add hand_landmarker.task to assets (${e.message})")
+            null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { landmarker?.close() } catch (_: Exception) {}
+            analysisExec.shutdown()
+        }
+    }
+
     AndroidView(
         modifier = modifier
             .fillMaxWidth()
-            .height(220.dp)
+            .height(190.dp)
             .clip(RoundedCornerShape(14.dp))
             .border(1.dp, Cyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
         factory = { ctx ->
             val previewView = PreviewView(ctx)
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+            var lastInferMs = 0L
+            var lastState = "NONE" // NONE, OPEN, FIST
+            var lastActionMs = 0L
+
             cameraProviderFuture.addListener({
                 val provider = cameraProviderFuture.get()
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
-                val selector = CameraSelector.DEFAULT_FRONT_CAMERA
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build()
+
+                analysis.setAnalyzer(analysisExec) { imageProxy ->
+                    val now = System.currentTimeMillis()
+                    if (landmarker == null || now - lastInferMs < 180L) {
+                        imageProxy.close()
+                        return@setAnalyzer
+                    }
+                    lastInferMs = now
+                    try {
+                        val bmp = imageProxyToBitmap(imageProxy)
+                        val mpImage = BitmapImageBuilder(bmp).build()
+                        val result: HandLandmarkerResult = landmarker.detect(mpImage)
+                        bmp.recycle()
+
+                        val landmarks = result.landmarks().firstOrNull()
+                        if (landmarks == null) {
+                            lastState = "NONE"
+                            mainExec.execute { latestStatus("Hand: Waiting (1st hand only)") }
+                        } else {
+                            val wrist = landmarks[0]
+                            val tipIndices = intArrayOf(8, 12, 16, 20)
+                            val pipIndices = intArrayOf(6, 10, 14, 18)
+                            var extended = 0
+                            for (i in 0..3) {
+                                val tip = landmarks[tipIndices[i]]
+                                val pip = landmarks[pipIndices[i]]
+                                val tipDist = hypot(tip.x() - wrist.x(), tip.y() - wrist.y())
+                                val pipDist = hypot(pip.x() - wrist.x(), pip.y() - wrist.y())
+                                if (tipDist > pipDist * 1.12f) extended++
+                            }
+                            val curState = when {
+                                extended >= 3 -> "OPEN"
+                                extended <= 1 -> "FIST"
+                                else -> lastState
+                            }
+                            if (now - lastActionMs > 1200L) {
+                                if (lastState == "OPEN" && curState == "FIST") {
+                                    lastActionMs = now
+                                    mainExec.execute {
+                                        latestStatus("Hand: GRAB detected")
+                                        latestGrab()
+                                    }
+                                } else if (lastState == "FIST" && curState == "OPEN") {
+                                    lastActionMs = now
+                                    mainExec.execute {
+                                        latestStatus("Hand: THROW detected")
+                                        latestThrow()
+                                    }
+                                } else {
+                                    mainExec.execute { latestStatus("Hand locked: $curState") }
+                                }
+                            }
+                            lastState = curState
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        imageProxy.close()
+                    }
+                }
+
                 try {
                     provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
                 } catch (_: Exception) {}
-            }, ContextCompat.getMainExecutor(ctx))
+            }, mainExec)
             previewView
         }
     )
+}
+
+private fun imageProxyToBitmap(imageProxy: ImageProxy): Bitmap {
+    val bmp = Bitmap.createBitmap(imageProxy.width, imageProxy.height, Bitmap.Config.ARGB_8888)
+    bmp.copyPixelsFromBuffer(imageProxy.planes[0].buffer)
+    val rot = imageProxy.imageInfo.rotationDegrees
+    return if (rot != 0) {
+        val matrix = Matrix().apply { postRotate(rot.toFloat()) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+        bmp.recycle()
+        rotated
+    } else {
+        bmp
+    }
 }
 
 @Composable
@@ -780,10 +948,14 @@ private fun HomePage(
     isActive: Boolean,
     isScanning: Boolean,
     statusMsg: String,
+    handStatus: String,
     onToggleCore: () -> Unit,
     onScanConnect: () -> Unit,
     onModeChange: (String) -> Unit,
-    onPrimaryAction: () -> Unit
+    onPrimaryAction: () -> Unit,
+    onHandStatus: (String) -> Unit,
+    onGrab: () -> Unit,
+    onThrow: () -> Unit
 ) {
     val inf = rememberInfiniteTransition(label = "radar")
     val rot by inf.animateFloat(
@@ -819,7 +991,16 @@ private fun HomePage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(modifier = Modifier.size(156.dp), contentAlignment = Alignment.Center) {
+                if (isActive) {
+                    LiveHandGestureCamera(
+                        onStatus = onHandStatus,
+                        onGrab = onGrab,
+                        onThrow = onThrow
+                    )
+                    Text(handStatus, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Cyan)
+                }
+
+                Box(modifier = Modifier.size(136.dp), contentAlignment = Alignment.Center) {
                     Canvas(modifier = Modifier.fillMaxSize().rotate(rot)) {
                         val r = size.minDimension / 2f
                         drawCircle(Cyan.copy(alpha = 0.25f), r, style = Stroke(2f))
@@ -827,7 +1008,7 @@ private fun HomePage(
                     }
                     Box(
                         modifier = Modifier
-                            .size(78.dp)
+                            .size(74.dp)
                             .clip(CircleShape)
                             .background(
                                 Brush.radialGradient(
@@ -913,6 +1094,12 @@ private fun HomePage(
                         }
                     }
                 }
+                Text(
+                    text = if (prof.mode == "screenshot") "Grab (Open→Fist): sends screenshot • Throw (Fist→Open): confirms & opens"
+                    else "Grab (Open→Fist): opens file picker • Throw (Fist→Open): confirms & opens",
+                    fontSize = 10.5.sp,
+                    color = TextMuted
+                )
                 Button(
                     onClick = onPrimaryAction,
                     modifier = Modifier.fillMaxWidth().height(46.dp),
@@ -1019,56 +1206,6 @@ private fun VaultPage(
                             Text("×", color = Danger, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GesturesPage(
-    mode: String,
-    isActive: Boolean,
-    onToggleActive: () -> Unit,
-    onConfirmLatest: () -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
-                Text("Gestures", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = TextMain)
-                Text("Efficient on-demand motion engine", fontSize = 11.sp, color = TextMuted)
-            }
-            StatusPill(if (isActive) "ARMED" else "OFF", if (isActive) OkGreen else Cyan)
-        }
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
-            border = BorderStroke(1.dp, Cyan.copy(alpha = 0.3f))
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("MOTION TRIGGERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Cyan, letterSpacing = 1.2.sp)
-                Text("• Grab (Fist / Flick): ${if (mode == "screenshot") "Captures & sends screenshot with wave flash" else "Streams selected file over TCP"}", fontSize = 12.sp, color = TextMain)
-                Text("• Throw (Open Palm): Confirms & opens latest pending file in Vault", fontSize = 12.sp, color = TextMain)
-                if (isActive) {
-                    LiveCameraPreview()
-                }
-                Button(
-                    onClick = onToggleActive,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isActive) Danger else Cyan, contentColor = if (isActive) Color.White else BgRoot)
-                ) {
-                    Text(if (isActive) "STOP GESTURE CORE" else "ACTIVATE GESTURE CORE", fontWeight = FontWeight.Bold)
-                }
-                OutlinedButton(
-                    onClick = onConfirmLatest,
-                    modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, Gold.copy(alpha = 0.6f))
-                ) {
-                    Text("Simulate Throw (Confirm & Open Latest)", color = Gold, fontSize = 12.sp)
                 }
             }
         }
@@ -1330,7 +1467,8 @@ private suspend fun receiveTcpFile(
     client: Socket,
     vaultDir: File,
     overwrite: Boolean,
-    onSaved: suspend (String) -> Unit
+    onSaved: suspend (String) -> Unit,
+    onError: suspend (String) -> Unit
 ) {
     var dest: File? = null
     try {
@@ -1344,7 +1482,10 @@ private suspend fun receiveTcpFile(
                 header.write(b)
             }
             val line = header.toString("UTF-8").trim()
-            if (line.isBlank()) return
+            if (line.isBlank()) {
+                onError("Empty header from ${s.inetAddress?.hostAddress}")
+                return
+            }
             val rawName = line.substringBefore("|").substringAfterLast("/").substringAfterLast("\\").trim()
             val baseName = if (rawName.isNotBlank()) rawName else "drop_${System.currentTimeMillis()}.bin"
             val targetFile = if (overwrite || !File(vaultDir, baseName).exists()) {
@@ -1365,12 +1506,14 @@ private suspend fun receiveTcpFile(
             }
             if (totalBytes == 0L) {
                 targetFile.delete()
+                onError("0 bytes received for $baseName")
                 return
             }
             onSaved(targetFile.name)
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
         dest?.let { if (it.exists() && it.length() == 0L) it.delete() }
+        onError(e.message ?: "Socket receive error")
     }
 }
 
