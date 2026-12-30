@@ -1205,32 +1205,34 @@ private fun isPortOpen(ip: String, port: Int, timeoutMs: Int): Boolean = try {
     false
 }
 
-private suspend fun discoverHostOnWifi(context: Context, port: Int): String? = coroutineScope {
-    val myIp = getLocalIpv4() ?: run {
-        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            ?: return@coroutineScope null
-        @Suppress("DEPRECATION")
-        val ipInt = wm.connectionInfo?.ipAddress ?: 0
-        if (ipInt == 0) return@coroutineScope null
-        "${ipInt and 0xFF}.${(ipInt shr 8) and 0xFF}.${(ipInt shr 16) and 0xFF}.${(ipInt shr 24) and 0xFF}"
-    }
-    val prefix = myIp.substringBeforeLast(".")
-    val myLast = myIp.substringAfterLast(".").toIntOrNull() ?: -1
+private suspend fun discoverHostOnWifi(context: Context, port: Int): String? {
+    return coroutineScope {
+        val myIp = getLocalIpv4() ?: run {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return@coroutineScope null
+            @Suppress("DEPRECATION")
+            val ipInt = wm.connectionInfo?.ipAddress ?: 0
+            if (ipInt == 0) return@coroutineScope null
+            "${ipInt and 0xFF}.${(ipInt shr 8) and 0xFF}.${(ipInt shr 16) and 0xFF}.${(ipInt shr 24) and 0xFF}"
+        }
+        val prefix = myIp.substringBeforeLast(".")
+        val myLast = myIp.substringAfterLast(".").toIntOrNull() ?: -1
 
-    val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
-    val batches = (1..254).filter { it != myLast }.chunked(32)
-    for (batch in batches) {
-        if (found.get() != null) break
-        batch.map { host ->
-            async(Dispatchers.IO) {
-                val candidate = "$prefix.$host"
-                if (found.get() == null && isPortOpen(candidate, port, 160)) {
-                    found.compareAndSet(null, candidate)
+        val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val batches = (1..254).filter { it != myLast }.chunked(32)
+        for (batch in batches) {
+            if (found.get() != null) break
+            batch.map { host ->
+                async(Dispatchers.IO) {
+                    val candidate = "$prefix.$host"
+                    if (found.get() == null && isPortOpen(candidate, port, 160)) {
+                        found.compareAndSet(null, candidate)
+                    }
                 }
-            }
-        }.awaitAll()
+            }.awaitAll()
+        }
+        found.get()
     }
-    found.get()
 }
 
 private fun sendTcpFile(
