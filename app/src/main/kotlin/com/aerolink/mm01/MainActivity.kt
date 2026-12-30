@@ -1,8 +1,10 @@
 package com.aerolink.mm01
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -26,6 +28,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -48,7 +54,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -246,6 +255,38 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 v?.vibrate(45)
             }
         } catch (_: Exception) {}
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            isActive = true
+            vibrate()
+            statusMsg = "Camera & gesture core ACTIVE"
+        } else {
+            isActive = false
+            statusMsg = "Camera permission denied — enable it in App Settings"
+        }
+    }
+
+    fun toggleCoreWithCamera() {
+        if (isActive) {
+            isActive = false
+            statusMsg = "Camera & gesture core paused"
+            return
+        }
+        val hasCam = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCam) {
+            isActive = true
+            vibrate()
+            statusMsg = "Camera & gesture core ACTIVE"
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     fun reloadVault() {
@@ -483,11 +524,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
                         isActive = isActive,
                         isScanning = isScanning,
                         statusMsg = statusMsg,
-                        onToggleCore = {
-                            isActive = !isActive
-                            vibrate()
-                            statusMsg = if (isActive) "Gesture core ACTIVE (shake/grab ready)" else "Gesture core paused"
-                        },
+                        onToggleCore = { toggleCoreWithCamera() },
                         onScanConnect = { if (connected) { connected = false; statusMsg = "Disconnected" } else scanAndConnect() },
                         onModeChange = { m -> updateProfile { it.copy(mode = m) } },
                         onPrimaryAction = {
@@ -522,7 +559,7 @@ fun AeroLinkApp(activity: ComponentActivity) {
                     "gestures" -> GesturesPage(
                         mode = prof.mode,
                         isActive = isActive,
-                        onToggleActive = { isActive = !isActive; vibrate() },
+                        onToggleActive = { toggleCoreWithCamera() },
                         onConfirmLatest = { confirmAndOpenLatest() }
                     )
                     "settings" -> SettingsPage(
@@ -635,7 +672,6 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
         val electricBlue = Color(0xFF1E5CFF)
         val wingWhite = Color(0xFFEAF6FF)
 
-        // Central "A" apex left & right legs
         val aLeft = Path().apply {
             moveTo(w * 0.50f, h * 0.10f)
             lineTo(w * 0.42f, h * 0.28f)
@@ -657,7 +693,6 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
         drawPath(aLeft, color = wingWhite)
         drawPath(aRight, color = electricBlue)
 
-        // Left wing upper blade (cyan swooping down into center)
         val lWingTop = Path().apply {
             moveTo(w * 0.04f, h * 0.18f)
             lineTo(w * 0.45f, h * 0.46f)
@@ -667,7 +702,6 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
             lineTo(w * 0.10f, h * 0.28f)
             close()
         }
-        // Left wing lower feathers (blue)
         val lWingMid = Path().apply {
             moveTo(w * 0.13f, h * 0.36f)
             lineTo(w * 0.33f, h * 0.49f)
@@ -686,7 +720,6 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
         drawPath(lWingMid, color = electricBlue)
         drawPath(lWingLow, color = electricBlue)
 
-        // Right wing upper blade (cyan swooping down across left leg)
         val rWingTop = Path().apply {
             moveTo(w * 0.96f, h * 0.18f)
             lineTo(w * 0.55f, h * 0.46f)
@@ -696,7 +729,6 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
             lineTo(w * 0.90f, h * 0.28f)
             close()
         }
-        // Right wing lower weave (bright cyan + electric blue)
         val rWingMid = Path().apply {
             moveTo(w * 0.87f, h * 0.36f)
             lineTo(w * 0.64f, h * 0.52f)
@@ -711,6 +743,34 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
         drawPath(rWingTop, color = brightCyan)
         drawPath(rWingMid, color = electricBlue)
     }
+}
+
+@Composable
+private fun LiveCameraPreview(modifier: Modifier = Modifier) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    AndroidView(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(220.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, Cyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
+        factory = { ctx ->
+            val previewView = PreviewView(ctx)
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+            cameraProviderFuture.addListener({
+                val provider = cameraProviderFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val selector = CameraSelector.DEFAULT_FRONT_CAMERA
+                try {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                } catch (_: Exception) {}
+            }, ContextCompat.getMainExecutor(ctx))
+            previewView
+        }
+    )
 }
 
 @Composable
@@ -993,6 +1053,9 @@ private fun GesturesPage(
                 Text("MOTION TRIGGERS", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = Cyan, letterSpacing = 1.2.sp)
                 Text("• Grab (Fist / Flick): ${if (mode == "screenshot") "Captures & sends screenshot with wave flash" else "Streams selected file over TCP"}", fontSize = 12.sp, color = TextMain)
                 Text("• Throw (Open Palm): Confirms & opens latest pending file in Vault", fontSize = 12.sp, color = TextMain)
+                if (isActive) {
+                    LiveCameraPreview()
+                }
                 Button(
                     onClick = onToggleActive,
                     modifier = Modifier.fillMaxWidth(),
@@ -1198,7 +1261,6 @@ private fun getLocalIpv4(): String? {
     }
 }
 
-
 private fun isPortOpen(ip: String, port: Int, timeoutMs: Int): Boolean = try {
     Socket().use { s ->
         s.connect(InetSocketAddress(ip, port), timeoutMs)
@@ -1353,7 +1415,6 @@ private fun exportToDownloads(context: Context, file: File): String {
         "Export error: ${e.message}"
     }
 }
-
 
 private fun openVaultFile(context: Context, file: File) {
     try {
