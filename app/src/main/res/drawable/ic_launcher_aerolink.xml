@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+
+    <!-- Deep obsidian background -->
+    <path
+        android:fillColor="#040911"
+        android:pathData="M0,0h100v100h-100z" />
+
+    <!-- Central A apex left & right legs -->
+    <path
+        android:fillColor="#EAF6FF"
+        android:pathData="M50,18 L43.6,32.4 L29.2,80.4 L36.4,75.6 L48.4,38.8 L50,30.8 Z" />
+    <path
+        android:fillColor="#1E5CFF"
+        android:pathData="M50,18 L56.4,32.4 L70.8,80.4 L62,74 L51.6,38.8 L50,30.8 Z" />
+
+    <!-- Left wing blades -->
+    <path
+        android:fillColor="#00D8FF"
+        android:pathData="M13.2,24.4 L46,46.8 L54.8,59.6 L49.2,61.2 L40.4,49.2 L18,32.4 Z" />
+    <path
+        android:fillColor="#1E5CFF"
+        android:pathData="M20.4,38.8 L36.4,49.2 L33.2,54 L23.6,46.8 Z" />
+    <path
+        android:fillColor="#1E5CFF"
+        android:pathData="M25.2,50 L34,55.6 L31.6,60.4 L27.6,56.4 Z" />
+
+    <!-- Right wing blades -->
+    <path
+        android:fillColor="#00D8FF"
+        android:pathData="M86.8,24.4 L54,46.8 L45.2,58 L51.6,59.6 L59.6,49.2 L82,32.4 Z" />
+    <path
+        android:fillColor="#1E5CFF"
+        android:pathData="M79.6,38.8 L61.2,51.6 L56.4,63.6 L45.2,67.6 L48.4,73.2 L61.2,67.6 L66.8,54.8 L76.4,46.8 Z" />
+</vector>
