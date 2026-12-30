@@ -1351,6 +1351,7 @@ private fun exportToDownloads(context: Context, file: File): String {
     }
 }
 
+
 private fun openVaultFile(context: Context, file: File) {
     try {
         val ext = file.extension.lowercase(Locale.US)
