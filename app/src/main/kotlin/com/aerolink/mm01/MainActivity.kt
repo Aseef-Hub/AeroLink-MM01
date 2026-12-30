@@ -48,6 +48,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -367,20 +370,25 @@ fun AeroLinkApp(activity: ComponentActivity) {
 
     fun triggerScreenCaptureAndSend() {
         scope.launch {
-            showWaveFlash = true
-            vibrate()
-            delay(180)
-            showWaveFlash = false
             val target = discoveredIp.ifBlank { prof.hostIp }
             if (target.isBlank()) {
                 statusMsg = "Connect a nearby host first."
                 return@launch
             }
+            // 1. Capture FIRST while screen is 100% clean (no effect overlay)
+            showWaveFlash = false
             val bmp = try {
                 captureViewBitmap(view)
             } catch (e: Exception) {
                 statusMsg = "Capture error: ${e.message}"
                 return@launch
+            }
+            // 2. THEN fire the big futuristic 3D shockwave + laser scan effect
+            vibrate()
+            showWaveFlash = true
+            launch {
+                delay(700)
+                showWaveFlash = false
             }
             val res = withContext(Dispatchers.IO) {
                 try {
@@ -692,14 +700,85 @@ fun AeroLinkApp(activity: ComponentActivity) {
         }
 
         if (showWaveFlash) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(Cyan.copy(alpha = 0.35f), Color.Transparent)
-                        )
+            AeroShot3DEffect()
+        }
+    }
+}
+
+@Composable
+private fun AeroShot3DEffect() {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
+        )
+    }
+    val p = progress.value
+    val fade = (1f - p).coerceIn(0f, 1f)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val cy = h / 2f
+            val maxR = hypot(w, h) * 0.65f
+
+            // Ambient cyan-violet energy wash
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Cyan.copy(alpha = 0.28f * fade),
+                        Violet.copy(alpha = 0.18f * fade),
+                        Color.Transparent
+                    ),
+                    center = Offset(cx, cy),
+                    radius = (maxR * (0.4f + p * 0.8f)).coerceAtLeast(1f)
+                )
+            )
+
+            // 3D expanding shockwave rings
+            for (i in 0..2) {
+                val rp = ((p - i * 0.14f) / 0.72f).coerceIn(0f, 1f)
+                if (rp > 0f) {
+                    val ra = (1f - rp) * 0.9f
+                    drawCircle(
+                        color = if (i % 2 == 0) Cyan.copy(alpha = ra) else Violet.copy(alpha = ra * 0.85f),
+                        radius = maxR * rp,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = (16f - i * 4f) * (1f - rp * 0.5f))
                     )
+                }
+            }
+
+            // Sweeping horizontal laser scanline
+            val scanY = h * p
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Cyan.copy(alpha = 0.75f * fade),
+                        Color.White.copy(alpha = 0.9f * fade),
+                        Violet.copy(alpha = 0.45f * fade),
+                        Color.Transparent
+                    ),
+                    startY = (scanY - 90f).coerceAtLeast(0f),
+                    endY = (scanY + 90f).coerceAtMost(h)
+                ),
+                topLeft = Offset(0f, (scanY - 90f).coerceAtLeast(0f)),
+                size = Size(w, 180f)
+            )
+
+            // Glowing HUD border frame pulsing inward
+            val inset = 22f + p * 38f
+            val strokeW = 10f * fade
+            drawRoundRect(
+                color = Cyan.copy(alpha = 0.85f * fade),
+                topLeft = Offset(inset, inset),
+                size = Size(w - inset * 2f, h - inset * 2f),
+                cornerRadius = CornerRadius(36f, 36f),
+                style = Stroke(width = strokeW)
             )
         }
     }
@@ -789,8 +868,8 @@ fun AeroLinkLogo(modifier: Modifier = Modifier) {
 
 /**
  * Single-hand MediaPipe HandLandmarker + CameraX preview.
- * Tracks ONLY the first detected hand (setNumHands(1)), ignoring any 2nd/3rd hand.
- * Detects 2 gestures only: Grab (open -> fist) and Throw (fist -> open palm).
+ * Binds Preview FIRST so the camera always opens even if the model fails,
+ * and displays any real error directly in handStatus.
  */
 @Composable
 private fun LiveHandGestureCamera(
@@ -823,7 +902,7 @@ private fun LiveHandGestureCamera(
                 .build()
             HandLandmarker.createFromOptions(context, options)
         } catch (e: Exception) {
-            latestStatus("Add hand_landmarker.task to assets (${e.message})")
+            latestStatus("Model error: ${e.message}")
             null
         }
     }
@@ -842,85 +921,110 @@ private fun LiveHandGestureCamera(
             .clip(RoundedCornerShape(14.dp))
             .border(1.dp, Cyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
         factory = { ctx ->
-            val previewView = PreviewView(ctx)
+            val previewView = PreviewView(ctx).apply {
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            }
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             var lastInferMs = 0L
             var lastState = "NONE" // NONE, OPEN, FIST
             var lastActionMs = 0L
 
             cameraProviderFuture.addListener({
-                val provider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                    .build()
-
-                analysis.setAnalyzer(analysisExec) { imageProxy ->
-                    val now = System.currentTimeMillis()
-                    if (landmarker == null || now - lastInferMs < 180L) {
-                        imageProxy.close()
-                        return@setAnalyzer
-                    }
-                    lastInferMs = now
-                    try {
-                        val bmp = imageProxyToBitmap(imageProxy)
-                        val mpImage = BitmapImageBuilder(bmp).build()
-                        val result: HandLandmarkerResult = landmarker.detect(mpImage)
-                        bmp.recycle()
-
-                        val landmarks = result.landmarks().firstOrNull()
-                        if (landmarks == null) {
-                            lastState = "NONE"
-                            mainExec.execute { latestStatus("Hand: Waiting (1st hand only)") }
-                        } else {
-                            val wrist = landmarks[0]
-                            val tipIndices = intArrayOf(8, 12, 16, 20)
-                            val pipIndices = intArrayOf(6, 10, 14, 18)
-                            var extended = 0
-                            for (i in 0..3) {
-                                val tip = landmarks[tipIndices[i]]
-                                val pip = landmarks[pipIndices[i]]
-                                val tipDist = hypot(tip.x() - wrist.x(), tip.y() - wrist.y())
-                                val pipDist = hypot(pip.x() - wrist.x(), pip.y() - wrist.y())
-                                if (tipDist > pipDist * 1.12f) extended++
-                            }
-                            val curState = when {
-                                extended >= 3 -> "OPEN"
-                                extended <= 1 -> "FIST"
-                                else -> lastState
-                            }
-                            if (now - lastActionMs > 1200L) {
-                                if (lastState == "OPEN" && curState == "FIST") {
-                                    lastActionMs = now
-                                    mainExec.execute {
-                                        latestStatus("Hand: GRAB detected")
-                                        latestGrab()
-                                    }
-                                } else if (lastState == "FIST" && curState == "OPEN") {
-                                    lastActionMs = now
-                                    mainExec.execute {
-                                        latestStatus("Hand: THROW detected")
-                                        latestThrow()
-                                    }
-                                } else {
-                                    mainExec.execute { latestStatus("Hand locked: $curState") }
-                                }
-                            }
-                            lastState = curState
-                        }
-                    } catch (_: Exception) {
-                    } finally {
-                        imageProxy.close()
-                    }
-                }
-
                 try {
+                    val provider = cameraProviderFuture.get()
+                    val preview = Preview.Builder().build().also {
+                        it.setSurfaceProvider(previewView.surfaceProvider)
+                    }
+                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+
+                    // Bind Preview first so camera always opens
                     provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
-                } catch (_: Exception) {}
+                    if (landmarker == null) {
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                        latestStatus("Camera ON (check hand_landmarker.task in assets)")
+                        return@addListener
+                    }
+
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .build()
+
+                    analysis.setAnalyzer(analysisExec) { imageProxy ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastInferMs < 180L) {
+                            imageProxy.close()
+                            return@setAnalyzer
+                        }
+                        lastInferMs = now
+                        try {
+                            val bmp = imageProxyToBitmap(imageProxy)
+                            val mpImage = BitmapImageBuilder(bmp).build()
+                            val result: HandLandmarkerResult = landmarker.detect(mpImage)
+                            bmp.recycle()
+
+                            val landmarks = result.landmarks().firstOrNull()
+                            if (landmarks == null) {
+                                lastState = "NONE"
+                                mainExec.execute { latestStatus("Hand: Waiting (1st hand only)") }
+                            } else {
+                                val wrist = landmarks[0]
+                                val tipIndices = intArrayOf(8, 12, 16, 20)
+                                val pipIndices = intArrayOf(6, 10, 14, 18)
+                                var extended = 0
+                                for (i in 0..3) {
+                                    val tip = landmarks[tipIndices[i]]
+                                    val pip = landmarks[pipIndices[i]]
+                                    val tipDist = hypot(tip.x() - wrist.x(), tip.y() - wrist.y())
+                                    val pipDist = hypot(pip.x() - wrist.x(), pip.y() - wrist.y())
+                                    if (tipDist > pipDist * 1.12f) extended++
+                                }
+                                val curState = when {
+                                    extended >= 3 -> "OPEN"
+                                    extended <= 1 -> "FIST"
+                                    else -> lastState
+                                }
+                                if (now - lastActionMs > 1200L) {
+                                    if (lastState == "OPEN" && curState == "FIST") {
+                                        lastActionMs = now
+                                        mainExec.execute {
+                                            latestStatus("Hand: GRAB detected")
+                                            latestGrab()
+                                        }
+                                    } else if (lastState == "FIST" && curState == "OPEN") {
+                                        lastActionMs = now
+                                        mainExec.execute {
+                                            latestStatus("Hand: THROW detected")
+                                            latestThrow()
+                                        }
+                                    } else {
+                                        mainExec.execute { latestStatus("Hand locked: $curState") }
+                                    }
+                                }
+                                lastState = curState
+                            }
+                        } catch (e: Exception) {
+                            mainExec.execute { latestStatus("Frame error: ${e.message}") }
+                        } finally {
+                            imageProxy.close()
+                        }
+                    }
+
+                    try {
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                        latestStatus("Camera & hand tracker ON")
+                    } catch (e: Exception) {
+                        provider.unbindAll()
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                        latestStatus("Camera ON (preview only: ${e.message})")
+                    }
+                } catch (e: Exception) {
+                    latestStatus("Camera error: ${e.message}")
+                }
             }, mainExec)
             previewView
         }
