@@ -1175,26 +1175,29 @@ private fun SettingSwitch(title: String, sub: String, checked: Boolean, onChange
 
 // ==================== NETWORK & FILE HELPERS ====================
 
-private fun getLocalIpv4(): String? = try {
-    val ifaces = NetworkInterface.getNetworkInterfaces()
-    while (ifaces.hasMoreElements()) {
-        val iface = ifaces.nextElement()
-        if (!iface.isUp || iface.isLoopback) continue
-        val addrs = iface.inetAddresses
-        while (addrs.hasMoreElements()) {
-            val addr = addrs.nextElement()
-            if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                val ip = addr.hostAddress ?: continue
-                if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
-                    return ip
+private fun getLocalIpv4(): String? {
+    return try {
+        val ifaces = NetworkInterface.getNetworkInterfaces()
+        while (ifaces.hasMoreElements()) {
+            val iface = ifaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            val addrs = iface.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val ip = addr.hostAddress ?: continue
+                    if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                        return ip
+                    }
                 }
             }
         }
+        null
+    } catch (_: Exception) {
+        null
     }
-    null
-} catch (_: Exception) {
-    null
 }
+
 
 private fun isPortOpen(ip: String, port: Int, timeoutMs: Int): Boolean = try {
     Socket().use { s ->
