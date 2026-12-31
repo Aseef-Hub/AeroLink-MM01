@@ -525,10 +525,6 @@ fun AeroLinkApp(activity: ComponentActivity) {
                     connected = false
                     statusMsg = "No host found on port ${prof.port}. Set fallback IP in Settings if needed."
                 }
-
-                connected = false
-                statusMsg = "No host found on port ${prof.port}. Set fallback IP in Settings if needed."
-            }
         }
     }
 
