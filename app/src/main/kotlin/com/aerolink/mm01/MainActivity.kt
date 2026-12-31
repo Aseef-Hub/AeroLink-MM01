@@ -83,6 +83,10 @@ import java.util.*
 import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.sqrt
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+
 
 // Futuristic Palette
 private val BgRoot = Color(0xFF02060D)
@@ -508,12 +512,20 @@ fun AeroLinkApp(activity: ComponentActivity) {
                 }
             }
             isScanning = false
-            if (found != null) {
-                discoveredIp = found
-                connected = true
-                vibrate()
-                statusMsg = "Linked to $found:${prof.port} (raw TCP)"
-            } else {
+                if (found != null) {
+                    discoveredIp = found
+                    connected = true
+                    vibrate()
+                    statusMsg = "Linked to $found:${prof.port} (raw TCP)"
+                    // Tell the laptop our phone IP so laptop -> phone transfers unlock immediately
+                    launch(Dispatchers.IO) {
+                        sendHelloToLaptop(found, 8081, prof.port)
+                    }
+                } else {
+                    connected = false
+                    statusMsg = "No host found on port ${prof.port}. Set fallback IP in Settings if needed."
+                }
+
                 connected = false
                 statusMsg = "No host found on port ${prof.port}. Set fallback IP in Settings if needed."
             }
@@ -1673,5 +1685,17 @@ private fun openVaultFile(context: Context, file: File) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Open ${file.name}"))
+    } catch (_: Exception) {}
+}
+
+
+
+private fun sendHelloToLaptop(hostIp: String, udpPort: Int, tcpPort: Int) {
+    try {
+        val msg = "AEROLINK_HELLO|MOBILE|$tcpPort".toByteArray(Charsets.UTF_8)
+        DatagramSocket().use { ds ->
+            val packet = DatagramPacket(msg, msg.size, InetAddress.getByName(hostIp), udpPort)
+            ds.send(packet)
+        }
     } catch (_: Exception) {}
 }
